@@ -22,7 +22,7 @@ There are two independent applications that hand off to each other through plain
 
 ![Room Designer screenshot](Resources/room_designer_demo.png)
 
-**🚶 The Godot Viewer** (`godot_app/`): loads `room.glb`, drops you in as a first-person walking character, and lets you place furniture/devices from the `Furnitures/` and `Devices/` folders using a keyboard-driven menu. Every placement (which file, position, rotation, scale) is saved to `placed_objects.json` and reloaded automatically next time you open the app.
+**🚶 The Godot Viewer** (`godot_app/project.godot`): loads `room.glb`, drops you in as a first-person walking character, and lets you place furniture/devices from the `Furnitures/` and `Devices/` folders using a keyboard-driven menu. Every placement (which file, position, rotation, scale) is saved to `placed_objects.json` and reloaded automatically next time you open the app.
 
 ![Godot Viewer screenshot](Resources/godot_viewer_demo.png)
 
@@ -55,7 +55,7 @@ Nothing here is proprietary or locked together: at every step the handoff is jus
 
 ![Populating the room in Godot](Resources/populate_godot_demo.gif)
 
-- Open `godot_app/project.godot` in Godot 4.x and press **F5**. 🎮
+- Open / Import `godot_app/project.godot` in Godot 4.x and press **F5**. 🎮
 - Walk around and place furniture/devices from the menu, every confirmed placement is written to `placed_objects.json` immediately (see the full control table below).
 - Already placed something and want one last tweak? You don't need to be in placement mode for that, just look directly at it: the same rotate / resize / nudge / raise-lower controls work on anything already placed, plus `X` to remove it outright or `M` to pick it back up and move it somewhere else.
 - Close Godot whenever, reopening it reloads everything exactly as you left it, and the player's spawn point is computed fresh from the current house's shape/size (not a fixed coordinate), searching for a spot clear of both the house structure and anything already placed, so this stays safe even for a very differently-shaped/sized house or a room that's already cluttered with furniture from a previous session.
@@ -163,10 +163,6 @@ Everything below resolves itself automatically, none of this needs touching for 
 | `WALL_TEXTURE_PATH` / `FLOOR_TEXTURE_PATH` | `main.gd`, lines 85, 91 | Which texture files get applied to wall/floor meshes at load. Swap in different images from `Textures/` (or elsewhere) here. |
 | Auto-save destination | `room_designer_qt.py`, `build_glb()` | Currently hardcoded to save as `room.glb` next to this script. Change the `path = os.path.join(...)` line if you want a different filename or to bring back a manual save dialog. |
 | Merge script defaults | `export_final_glb.py`, `main()` | `--room` / `--placed` / `--out` all default to files sitting next to this script (`here = os.path.dirname(os.path.abspath(__file__))`). Override any of them per-run from the command line, or edit the defaults directly. |
-
-**None of the above are absolute paths anymore.** They're either computed from the project's own location on disk, or from each script's own `__file__`. That was a deliberate fix: this project used to have literal hardcoded drive paths (`E:/...`) in six places in `main.gd`, which meant anyone who cloned the repo to a different drive or folder name got file-not-found errors until they manually edited every one. Verified by copying the whole project to a completely different path and confirming it still ran correctly with no edits. 🧪
-
-Placements in `placed_objects.json` are stored the same way, relative to the project root rather than an absolute path, so renaming or moving the project folder later doesn't strand a previously-saved layout either.
 
 ---
 
