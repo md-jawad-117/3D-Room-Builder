@@ -2,13 +2,14 @@
 Merge the base room.glb with every furniture/device placed in the Godot
 viewer into one single, solid .glb file.
 
-Run this once, after you're done arranging furniture:
+Run this once, after you're done arranging furniture (from anywhere --
+paths default to the project root, one level above this script):
 
-    python export_final_glb.py
-    python export_final_glb.py --out my_house_final.glb
+    python merge/export_final_glb.py
+    python merge/export_final_glb.py --out my_house_final.glb
 
-Reads (both default to the files sitting next to this script):
-    room.glb             the empty shell built by room_designer_qt.py
+Reads (both default to the project root):
+    room.glb             the empty shell built by room_designer/room_designer_qt.py
     placed_objects.json  {id, path, position[x,y,z], rotation[x,y,z] deg,
                           scale} for every item placed in the Godot app --
                           written by godot_app/scripts/main.gd
@@ -121,11 +122,14 @@ def build_final_glb(room_glb_path: str, placed_objects_path: str, output_path: s
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
+    # This script lives in merge/, one level inside the project -- room.glb,
+    # placed_objects.json, and the default output location are all shared
+    # data files that live at the project root, one level up from here.
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--room", default=os.path.join(here, "room.glb"))
-    parser.add_argument("--placed", default=os.path.join(here, "placed_objects.json"))
-    parser.add_argument("--out", default=os.path.join(here, "final_house.glb"))
+    parser.add_argument("--room", default=os.path.join(project_root, "room.glb"))
+    parser.add_argument("--placed", default=os.path.join(project_root, "placed_objects.json"))
+    parser.add_argument("--out", default=os.path.join(project_root, "final_house.glb"))
     args = parser.parse_args()
 
     output_path, placed_count, skipped = build_final_glb(args.room, args.placed, args.out)

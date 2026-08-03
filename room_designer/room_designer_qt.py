@@ -8,6 +8,7 @@ walls. "Build GLB" calls build_room_glb.build() (kept as-is, unmodified) to
 export a scaled .glb.
 """
 
+import json
 import os
 import sys
 
@@ -15,7 +16,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout,
-    QDoubleSpinBox, QLabel, QPushButton, QButtonGroup, QGroupBox,
+    QDoubleSpinBox, QLabel, QPushButton, QButtonGroup, QGroupBox, QFileDialog,
     QMessageBox, QListWidget, QListWidgetItem, QFrame, QScrollArea, QSplitter,
     QSizePolicy,
 )
@@ -26,6 +27,12 @@ from canvas import (
     MODE_SELECT, MODE_ROOM, MODE_POLY, MODE_WALL, MODE_DOOR, MODE_WINDOW,
 )
 import build_room_glb
+import glb_to_design
+
+# This script lives in room_designer/, one level inside the project --
+# room.glb, room_design.json, placed_objects.json etc. are all shared data
+# files that live at the project root, one level up from here.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MAX_AREA_SQFT = 3000.0
 MAX_AREA_M2 = MAX_AREA_SQFT * 0.09290304
@@ -514,6 +521,19 @@ class HouseSettingsPanel(QGroupBox):
             self.width_spin.blockSignals(False)
             self.depth_spin.blockSignals(False)
 
+    def load_values(self, area_width, area_depth, cell_size, wall_height, wall_thickness):
+        """Push externally-loaded settings into the spin boxes and apply them
+        to the model in one shot (used by MainWindow.load_last_design)."""
+        for spin, value in (
+            (self.width_spin, area_width), (self.depth_spin, area_depth),
+            (self.cell_spin, cell_size), (self.height_spin, wall_height),
+            (self.thickness_spin, wall_thickness),
+        ):
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self._apply()
+
 
 class HouseToolPalette(QGroupBox):
     def __init__(self, on_mode_change):
@@ -575,6 +595,14 @@ class MainWindow(QMainWindow):
         self.view = DesignView(self.model, self.scene)
         self.room_items = {}
 
+        # Session persistence: every edit is autosaved here so the design
+        # survives closing the app, without requiring an explicit "Save"
+        # step. Loading it back is still a deliberate action (the Load
+        # button below), not automatic on startup, so opening the app
+        # always starts from a blank canvas unless you ask for last time's
+        # design back.
+        self.design_autosave_path = os.path.join(PROJECT_ROOT, "room_design.json")
+
         central = QWidget()
         root = QHBoxLayout(central)
         root.setContentsMargins(14, 14, 14, 14)
@@ -599,6 +627,24 @@ class MainWindow(QMainWindow):
         divider = QFrame()
         divider.setObjectName("divider")
 
+        self.load_design_btn = QPushButton("Load Last Design")
+        self.load_design_btn.setObjectName("loadBtn")
+        self.load_design_btn.setToolTip(
+            "Restore the design as it was last time you edited it -- every "
+            "change is autosaved, this just brings it back onto the canvas."
+        )
+        self.load_design_btn.clicked.connect(self.load_last_design)
+
+        self.import_glb_btn = QPushButton("Import from GLB")
+        self.import_glb_btn.setObjectName("loadBtn")
+        self.import_glb_btn.setToolTip(
+            "Reconstruct a design from a .glb built by this app (e.g. "
+            "room.glb). Room boundaries, walls, doors and windows come back "
+            "exact; custom room names don't (they're not stored in the "
+            "GLB), so rooms come back as \"Room 1\", \"Room 2\", etc."
+        )
+        self.import_glb_btn.clicked.connect(self.import_from_glb)
+
         self.build_btn = QPushButton("Build GLB")
         self.build_btn.setObjectName("buildBtn")
         self.build_btn.clicked.connect(self.build_glb)
@@ -617,6 +663,8 @@ class MainWindow(QMainWindow):
         side.addWidget(self.tool_palette)
         side.addWidget(self.room_list_box)
         side.addWidget(divider)
+        side.addWidget(self.load_design_btn)
+        side.addWidget(self.import_glb_btn)
         side.addWidget(self.build_btn)
         side.addWidget(self.status_label)
 
@@ -721,6 +769,7 @@ class MainWindow(QMainWindow):
         self.scene.update()
         self.refresh_room_list()
         self.on_selection_changed()
+        self._autosave_design()
 
     def on_room_created(self, room_id):
         item = RoomItem(self.model, room_id, self.on_room_changed, self.delete_room)
@@ -734,6 +783,7 @@ class MainWindow(QMainWindow):
         self._refresh_undo_state()
         self.status_label.setText("")
         item.setSelected(True)
+        self._autosave_design()
 
     def on_room_changed(self):
         for item in self.room_items.values():
@@ -744,6 +794,7 @@ class MainWindow(QMainWindow):
         self.settings_panel.refresh_hint()
         self._refresh_undo_state()
         self.on_selection_changed()
+        self._autosave_design()
 
     def on_edge_run_activated(self, edges):
         if not edges:
@@ -760,6 +811,7 @@ class MainWindow(QMainWindow):
         self.scene.refresh_edge_labels()
         self.scene.update()
         self._refresh_undo_state()
+        self._autosave_design()
 
     def on_undo(self):
         if not self.model.undo():
@@ -777,6 +829,7 @@ class MainWindow(QMainWindow):
         self.settings_panel.refresh_hint()
         self.on_selection_changed()
         self._refresh_undo_state()
+        self._autosave_design()
 
     def _refresh_undo_state(self):
         self.undo_btn.setEnabled(self.model.can_undo())
@@ -828,6 +881,98 @@ class MainWindow(QMainWindow):
         self.settings_panel.refresh_hint()
         self._refresh_undo_state()
         self.on_selection_changed()
+        self._autosave_design()
+
+    # -- session persistence -------------------------------------------------
+    # Every mutating handler above calls _autosave_design() at the end, so
+    # the design is never more than one edit stale on disk -- no explicit
+    # "Save" action needed. Bringing it back is still a deliberate choice
+    # (the Load Last Design button), the app always opens to a blank
+    # canvas otherwise.
+
+    def _autosave_design(self):
+        try:
+            with open(self.design_autosave_path, "w", encoding="utf-8") as f:
+                json.dump(self.model.to_design_dict(), f, indent=2)
+        except OSError as exc:
+            # Non-fatal: the in-memory design is still intact either way,
+            # this only affects whether it survives closing the app.
+            self.status_label.setText(f"Autosave failed: {exc}")
+
+    def load_last_design(self):
+        if not os.path.exists(self.design_autosave_path):
+            QMessageBox.information(
+                self, "Load Last Design",
+                "No saved design found yet -- it's created automatically "
+                "as soon as you start drawing."
+            )
+            return
+        try:
+            with open(self.design_autosave_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            QMessageBox.critical(self, "Load failed", str(exc))
+            return
+
+        self._apply_design_dict(data, success_message="Loaded last saved design.")
+
+    def import_from_glb(self):
+        default_path = self.design_autosave_path.replace("room_design.json", "room.glb")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Room from GLB", default_path, "GLB files (*.glb)"
+        )
+        if not path:
+            return
+        try:
+            data = glb_to_design.reconstruct_design_from_glb(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Import failed", str(exc))
+            return
+
+        self._apply_design_dict(
+            data,
+            success_message=(
+                f"Imported from {os.path.basename(path)}. Room names couldn't be "
+                "recovered from the GLB (they're not stored in it), so rooms are "
+                "labeled generically -- boundaries and walls/doors/windows are exact."
+            ),
+        )
+
+    def _apply_design_dict(self, data, success_message):
+        """Shared by load_last_design() and import_from_glb(): replaces the
+        current design with `data` (a dict shaped like
+        DesignModel.to_design_dict()) and refreshes every part of the UI
+        that depends on it."""
+        skipped = self.model.load_design_dict(data)
+
+        for item in list(self.room_items.values()):
+            self.scene.removeItem(item)
+        self.room_items.clear()
+        for room_id in self.model.rooms:
+            item = RoomItem(self.model, room_id, self.on_room_changed, self.delete_room)
+            self.room_items[room_id] = item
+            self.scene.addItem(item)
+
+        self.settings_panel.load_values(
+            area_width=self.model.area_width,
+            area_depth=self.model.area_depth,
+            cell_size=self.model.cell_size,
+            wall_height=self.model.wall_height,
+            wall_thickness=self.model.wall_thickness,
+        )
+        self.view.update_scene_rect()
+        self.scene.refresh_edge_labels()
+        self.scene.update()
+        self.refresh_room_list()
+        self.settings_panel.refresh_hint()
+        self._refresh_undo_state()
+        self.view.fit_grid()
+
+        msg = success_message
+        if skipped:
+            msg += f" (skipped {len(skipped)} room(s) that no longer fit: {', '.join(skipped)})"
+        self.status_label.setText(msg)
+        self._autosave_design()
 
     # -- export -------------------------------------------------------------
 
@@ -835,11 +980,11 @@ class MainWindow(QMainWindow):
         if not self.model.rooms:
             QMessageBox.warning(self, "No rooms", "Add at least one room before building.")
             return
-        # Always auto-saves straight to room.glb in this project's own
-        # folder, no save dialog -- that fixed location is where the Godot
-        # viewer expects it (see ROOM_GLB_PATH in godot_app/scripts/main.gd),
-        # so there's nothing for the user to choose or confirm.
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "room.glb")
+        # Always auto-saves straight to room.glb at the project root, no
+        # save dialog -- that fixed location is where the Godot viewer
+        # expects it (see ROOM_GLB_PATH in godot_app/scripts/main.gd), so
+        # there's nothing for the user to choose or confirm.
+        path = os.path.join(PROJECT_ROOT, "room.glb")
         try:
             layout = self.model.to_layout_dict()
             scene = build_room_glb.build(layout)

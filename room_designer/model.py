@@ -354,6 +354,78 @@ class DesignModel:
             ],
         }
 
+    # -- session persistence --------------------------------------------
+    # Unlike to_layout_dict() above (which flattens everything into one
+    # merged cell blob for build_room_glb.build(), losing individual room
+    # boundaries), this keeps each room as its own named entity so a
+    # reloaded design is still fully editable afterward, not just a static
+    # picture of the floor plan.
+
+    def to_design_dict(self):
+        return {
+            "settings": {
+                "areaWidth": self.area_width,
+                "areaDepth": self.area_depth,
+                "cellSize": self.cell_size,
+                "wallHeight": self.wall_height,
+                "wallThickness": self.wall_thickness,
+            },
+            "rooms": [
+                {
+                    "name": room.name,
+                    "isRect": room.is_rect,
+                    "cells": [[x, y] for (x, y) in sorted(room.cells)],
+                }
+                for room in self.rooms.values()
+            ],
+            "walls": [{"x": x, "y": y, "dir": d} for (x, y, d) in sorted(self.walls)],
+            "openings": [
+                {"x": x, "y": y, "dir": d, "type": t}
+                for (x, y, d), t in sorted(self.openings.items())
+            ],
+        }
+
+    def load_design_dict(self, data):
+        """Replaces the current design (rooms/walls/openings/settings) with
+        the contents of a dict produced by to_design_dict(). Not undoable,
+        this is a fresh-start operation, same as opening a saved file."""
+        settings = data.get("settings", {})
+        self.set_settings(
+            area_width=settings.get("areaWidth", self.area_width),
+            area_depth=settings.get("areaDepth", self.area_depth),
+            cell_size=settings.get("cellSize", self.cell_size),
+            wall_height=settings.get("wallHeight", self.wall_height),
+            wall_thickness=settings.get("wallThickness", self.wall_thickness),
+        )
+
+        self.begin_batch()
+        try:
+            self.rooms.clear()
+            self._next_room_id = 1
+            self.walls.clear()
+            self.openings.clear()
+
+            skipped = []
+            for room_data in data.get("rooms", []):
+                cells = [(int(x), int(y)) for (x, y) in room_data.get("cells", [])]
+                created = self.add_room_from_cells(cells, name=room_data.get("name"))
+                if created is None:
+                    skipped.append(room_data.get("name", "?"))
+                elif room_data.get("isRect"):
+                    created.is_rect = True
+
+            for w in data.get("walls", []):
+                self.walls.add((int(w["x"]), int(w["y"]), w["dir"]))
+
+            for o in data.get("openings", []):
+                key = (int(o["x"]), int(o["y"]), o["dir"])
+                self.openings[key] = o["type"]
+        finally:
+            self.end_batch()
+
+        self.clear_undo_history()
+        return skipped
+
 
 def interior_candidate_edges(cell_set):
     seen = set()
